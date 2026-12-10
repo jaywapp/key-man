@@ -62,6 +62,7 @@ try
     Assert((await tools.ListAsync()).Count == 0, "Removal left metadata behind.");
 
     Console.WriteLine("PASS: MCP tools keep secret values out of tool results");
+    await SecretLeakContractTests.RunAsync();
     return 0;
 }
 finally
