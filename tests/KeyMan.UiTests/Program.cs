@@ -31,6 +31,7 @@ internal static partial class Program
 
             VerifyLoadFailure(directory);
             VerifyStaleView(directory, credentialStore, createdIds);
+            VerifyRapidCopy(directory, credentialStore, createdIds);
             VerifyWindowBindings(directory, args.Length == 2 && args[0] == "--screenshots" ? Path.GetFullPath(args[1]) : null);
 
             if (args.Length == 2 && args[0] == "--screenshot")
@@ -105,6 +106,48 @@ internal static partial class Program
         Assert(viewModel.IsEmpty, "Search handles no matching rows.");
         viewModel.SearchText = string.Empty;
         Assert(!viewModel.IsEmpty, "Clearing search restores the list.");
+    }
+
+    private static void VerifyRapidCopy(string directory, WindowsCredentialStore credentials, List<Guid> createdIds)
+    {
+        var form = new AddCredentialViewModel { Name = "Fixture" };
+        Assert(form.Service == "General", "New GUI entries default to General.");
+        form.Service = "  ";
+        var first = form.CreateEntry();
+        Assert(first.Service == "General", "Blank services normalize to General.");
+        var second = Entry(first.Name, "Other", "Production");
+        var store = new MetadataStore(Path.Combine(directory, "copy.json"));
+        Complete(store.MutateAsync(tx => tx.Entries.AddRange([first, second])));
+        createdIds.AddRange([first.Id, second.Id]);
+        credentials.Save(first.Id, "fixture-one");
+        credentials.Save(second.Id, "fixture-two");
+        var dialogs = new TestDialogs();
+        var clipboard = new PendingClipboard();
+        using var model = new MainViewModel(store, credentials, dialogs, clipboard);
+        model.InitializeCommand.Execute(null);
+        PumpUntil(() => model.AddCommand.CanExecute(null));
+
+        foreach (var entry in model.Entries)
+        {
+            model.SelectedEntry = entry;
+            model.CopyCommand.Execute(null);
+            PumpUntil(() => model.CopyCommand.CanExecute(null));
+        }
+
+        Assert(clipboard.Values.SequenceEqual(new[] { "fixture-one", "fixture-two" }),
+            "A second copy succeeds while the first cleanup is pending.");
+        var copied = model.StatusText;
+        clipboard.Cleanups[0].SetResult(true);
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert(model.StatusText == copied, "Old clipboard cleanup cannot overwrite the latest status.");
+        clipboard.Cleanups[1].SetException(new InvalidOperationException("Fixture cleanup failure"));
+        PumpUntil(() => dialogs.ErrorCount == 1);
+        Assert(model.StatusText.Contains("정리"), "A cleanup failure is distinguished from a copy failure.");
+
+        model.DeleteCommand.Execute(null);
+        PumpUntil(() => model.DeleteCommand.CanExecute(null));
+        Assert(dialogs.DeleteTarget?.Id == second.Id && model.Entries.Count == 2,
+            "The confirmation identifies the selected same-name entry and cancellation preserves both.");
     }
 
     private static void RenderDemo(string directory, string output)
@@ -199,7 +242,8 @@ internal sealed class TestDialogs : IDialogService
     public int AddCalls { get; private set; }
     public NewCredential? NextCredential { get; set; }
     public NewCredential? ShowAddCredential() { AddCalls++; return NextCredential; }
-    public bool ConfirmDelete(string name) => true;
+    public CredentialEntry? DeleteTarget { get; private set; }
+    public bool ConfirmDelete(CredentialEntry entry) { DeleteTarget = entry; return false; }
     public void ShowError(string message, Exception exception) => ErrorCount++;
 }
 
@@ -207,4 +251,23 @@ internal sealed class TestClipboard : IClipboardService
 {
     public Task<bool> CopyWithAutoClearAsync(string value, TimeSpan clearAfter) => Task.FromResult(true);
     public void Dispose() { }
+}
+
+internal sealed class PendingClipboard : IClipboardService
+{
+    public List<string> Values { get; } = [];
+    public List<TaskCompletionSource<bool>> Cleanups { get; } = [];
+
+    public Task<bool> CopyWithAutoClearAsync(string value, TimeSpan clearAfter)
+    {
+        Values.Add(value);
+        var cleanup = new TaskCompletionSource<bool>();
+        Cleanups.Add(cleanup);
+        return cleanup.Task;
+    }
+
+    public void Dispose()
+    {
+        foreach (var cleanup in Cleanups) cleanup.TrySetCanceled();
+    }
 }

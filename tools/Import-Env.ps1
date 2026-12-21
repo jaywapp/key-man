@@ -78,33 +78,51 @@ $skippedInvalid = 0
 $envFiles = Get-ChildItem -LiteralPath $RootPath -Recurse -Force -File -Filter '.env' -ErrorAction Stop |
     Where-Object { $_.FullName -notmatch '\\(node_modules|bin|obj|dist|build|\.git)\\' }
 
-foreach ($envFile in $envFiles) {
-    $service = Split-Path $envFile.DirectoryName -Leaf
-    foreach ($line in Get-Content -LiteralPath $envFile.FullName -Encoding UTF8) {
-        if ($line -notmatch '^\s*(?:export\s+)?(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?<value>.*)$') {
-            continue
-        }
+# Check all Development targets before starting the CLI. Keep only source paths
+# between passes, so the complete set of secret values is never cached.
+$sources = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::CurrentCultureIgnoreCase)
+foreach ($preflight in @($true, $false)) {
+    foreach ($envFile in $envFiles) {
+        $service = (Split-Path $envFile.DirectoryName -Leaf).Trim()
+        foreach ($line in Get-Content -LiteralPath $envFile.FullName -Encoding UTF8) {
+            if ($line -notmatch '^\s*(?:export\s+)?(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?<value>.*)$') {
+                continue
+            }
 
-        $name = $Matches.name
-        $value = $Matches.value.Trim()
-        if ($value.Length -ge 2 -and
-            (($value.StartsWith('"') -and $value.EndsWith('"')) -or
-             ($value.StartsWith("'") -and $value.EndsWith("'")))) {
-            $value = $value.Substring(1, $value.Length - 2)
-        }
+            $name = $Matches.name
+            $value = $Matches.value.Trim()
+            if ($value.Length -ge 2 -and
+                (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+                 ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
 
-        if ([string]::IsNullOrWhiteSpace($value) -or
-            $value -match '^(?:your_|replace_|change_me|todo|example|placeholder|xxx)' -or
-            [Text.Encoding]::Unicode.GetByteCount($value) -gt 2560) {
-            $skippedInvalid++
-            continue
-        }
+            if ([string]::IsNullOrWhiteSpace($value) -or
+                $value -match '^(?:your_|replace_|change_me|todo|example|placeholder|xxx)' -or
+                [Text.Encoding]::Unicode.GetByteCount($value) -gt 2560) {
+                if ($preflight) { $skippedInvalid++ }
+                continue
+            }
 
-        if (Register-KeyManEntry -Name $name -Service $service -Value $value -SourcePath $envFile.FullName) {
-            $skippedDuplicates++
-        }
-        else {
-            $imported++
+            $identity = "$service/$name"
+            if ($preflight) {
+                if ($sources.ContainsKey($identity) -and $sources[$identity] -cne $envFile.FullName) {
+                    throw "Import conflict: multiple .env files define '$name' for '$service' (Development). Narrow -RootPath to one project."
+                }
+                $sources[$identity] = $envFile.FullName
+                continue
+            }
+
+            if ($sources[$identity] -cne $envFile.FullName) {
+                throw 'Import sources changed after validation. Check the files and retry.'
+            }
+
+            if (Register-KeyManEntry -Name $name -Service $service -Value $value -SourcePath $envFile.FullName) {
+                $skippedDuplicates++
+            }
+            else {
+                $imported++
+            }
         }
     }
 }

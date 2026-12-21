@@ -17,6 +17,8 @@
 
 ## 작업 기록
 
+- 알파 안정화: [분석](alpha2-stability-analysis.md), [설계](alpha2-stability-design.md), [작업](alpha2-stability-tasks.md)
+
 - 공개 준비 이슈 #10~#16: [분석](launch-issues-analysis.md), [설계](launch-issues-design.md), [작업](launch-issues-tasks.md)
 
 - WPF 화면 다듬기: [분석](wpf-polish-analysis.md), [설계](wpf-polish-design.md), [작업](wpf-polish-tasks.md)

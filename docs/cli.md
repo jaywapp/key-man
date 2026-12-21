@@ -17,7 +17,7 @@ $env:DEMO_TOKEN | key-man.exe register "Sample" --service Demo --stdin
 if ($LASTEXITCODE -ne 0) { throw 'KeyMan registration failed.' }
 ```
 
-값을 명령 인수로 직접 전달하는 문법도 있지만 셸 기록과 프로세스 목록에 남을 수 있다. 프롬프트나 스크립트에 실제 값을 하드코딩하지 않는다. 환경 변수·stdin도 같은 사용자 권한의 다른 프로그램으로부터 격리되지 않는다.
+현재 소스는 잘못 배치한 인자나 알 수 없는 옵션의 위치만 오류에 표시한다. 값 자체를 명령 인수로 직접 전달하는 문법도 있지만 셸 기록과 프로세스 목록에 남을 수 있다. 프롬프트나 스크립트에 실제 값을 하드코딩하지 않는다. 환경 변수·stdin도 같은 사용자 권한의 다른 프로그램으로부터 격리되지 않는다.
 
 | 옵션 | 동작 |
 |---|---|
@@ -91,6 +91,8 @@ key-man.exe remove "Sample" --service Demo --yes
 ```powershell
 & .\tools\Import-Env.ps1 -RootPath 'D:\demo-projects' -KeyManPath '.\src\KeyMan.Cli\bin\Release\net10.0-windows\keyman.exe'
 ```
+
+서비스명은 각 `.env`의 바로 위 폴더 이름이다. 예를 들어 `A/api/.env`와 `B/api/.env`에 같은 변수명이 있으면 동일한 등록 대상으로 해석된다. 현재 소스에서는 서로 다른 파일의 유효한 항목이 충돌할 경우 첫 등록 전에 중단한다. 대상 경로를 좁힌 뒤 각 프로젝트를 구분할 수 있는 서비스명으로 등록한다. 가져오는 동안 원본 파일을 수정하지 않는다.
 
 실행 전 대상 경로를 좁혀 의도한 파일만 포함한다. 원본 파일은 삭제하지 않는다. 환경은 `Development`이며 이름·서비스·환경이 같은 기존 항목은 `--skip-existing`으로 건너뛴다. 빈 값, 명백한 placeholder, 저장 크기 제한 초과 값도 건너뛴다. `node_modules`, `bin`, `obj`, `dist`, `build`, `.git` 아래의 파일은 제외한다. 일반적인 한 줄 대입 형식을 처리하는 도구이며 모든 dotenv 문법의 호환 파서는 아니다.
 

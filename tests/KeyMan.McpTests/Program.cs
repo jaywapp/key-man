@@ -61,6 +61,19 @@ try
     Assert(removed.Success, "Removal did not report success.");
     Assert((await tools.ListAsync()).Count == 0, "Removal left metadata behind.");
 
+    // Old GUI entries may have an empty service. Omission must still detect ambiguity.
+    await tools.RegisterFromEnvironmentAsync("Legacy fixture", variableName);
+    await metadataStore.MutateAsync(tx => tx.Entries.Single().Service = "");
+    clipboard.WriteText("other-test-fixture");
+    await tools.RegisterFromClipboardAsync("Legacy fixture");
+    await AssertThrowsAsync<InvalidOperationException>(() => tools.CopyAsync("Legacy fixture"));
+    await AssertThrowsAsync<InvalidOperationException>(() => tools.RemoveAsync("Legacy fixture"));
+    var legacy = await tools.CopyAsync("Legacy fixture", service: "");
+    Assert(legacy.Entry.Service == "" && clipboard.Text == secret, "Empty service did not select the legacy key.");
+    await tools.RemoveAsync("Legacy fixture", service: "");
+    Assert((await tools.ListAsync()).Single().Service == "General", "Removing the legacy key affected the default service.");
+    await tools.RemoveAsync("Legacy fixture", "General");
+
     Console.WriteLine("PASS: MCP tools keep secret values out of tool results");
     await SecretLeakContractTests.RunAsync();
     return 0;

@@ -45,6 +45,51 @@ internal static class TransactionTests
         }), "Rollback failures remain visible");
         Check.That(rollbackFinished, "One rollback failure does not prevent other rollbacks");
 
+        var originalBytes = await File.ReadAllBytesAsync(path);
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try
+        {
+            await firstClient.MutateIfChangedAsync(_ => false);
+            Check.That(originalBytes.SequenceEqual(await File.ReadAllBytesAsync(path)), "Skipped update preserves a read-only vault");
+        }
+        finally
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+        }
+
+        var skippedRollback = false;
+        await Check.ThrowsAsync<InvalidOperationException>(() => firstClient.MutateIfChangedAsync(transaction =>
+        {
+            transaction.OnRollback(() => skippedRollback = true);
+            return false;
+        }), "Skipping is not allowed after registering credential changes");
+        Check.That(skippedRollback, "Rejected skip rolls back credential changes");
+
+        var selected = await firstClient.ReadAsync(entries =>
+        {
+            try
+            {
+                using var competingLock = File.Open(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                throw new InvalidOperationException("Read callback ran without the vault lock");
+            }
+            catch (IOException)
+            {
+                return entries[0].Id;
+            }
+        });
+        Check.That(selected == refreshed[0].Id, "Read holds the vault lock through the selected value lookup");
+
+        var currentValue = "original";
+        Task<string>? pendingRead = null;
+        await Check.ThrowsAsync<InvalidOperationException>(() => firstClient.MutateAsync(transaction =>
+        {
+            transaction.OnRollback(() => currentValue = "original");
+            currentValue = "provisional";
+            pendingRead = secondClient.ReadAsync(_ => currentValue);
+            throw new InvalidOperationException("Fixture rollback");
+        }), "Writer failure is reported");
+        Check.That(await pendingRead! == "original", "A concurrent read waits for rollback");
+
         var impatientClient = new MetadataStore(path, TimeSpan.FromMilliseconds(100));
         using (var heldLock = new FileStream(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {

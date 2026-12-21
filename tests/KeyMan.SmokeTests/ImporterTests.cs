@@ -37,6 +37,21 @@ internal static class ImporterTests
             Require(credentials.Read(entries.Single().Id) == fixture, "Import stdin must preserve Unicode fixture text.");
             Require(!one.Output.Contains(fixture, StringComparison.Ordinal), "Importer output must not contain the input value.");
 
+            var beforeDuplicate = File.ReadAllBytes(vaultPath);
+            var attributes = File.GetAttributes(vaultPath);
+            File.SetAttributes(vaultPath, attributes | FileAttributes.ReadOnly);
+            try
+            {
+                var duplicate = await ImportAsync(importer, cli, root, vaultPath);
+                Require(duplicate.ExitCode == 0 && duplicate.Output.Contains("Skipped duplicates: 1", StringComparison.Ordinal),
+                    "A duplicate must be skipped even when the vault is read-only.");
+                Require(File.ReadAllBytes(vaultPath).SequenceEqual(beforeDuplicate), "Skipping a duplicate changed the vault.");
+            }
+            finally
+            {
+                File.SetAttributes(vaultPath, attributes);
+            }
+
             File.WriteAllText(envPath,
                 "FIXTURE_ONE='changed-fixture'\nFIXTURE_TWO=non-secret-two\nFIXTURE_THREE=non-secret-three\nEMPTY=\"\"\n",
                 new UTF8Encoding(false));
@@ -60,7 +75,25 @@ internal static class ImporterTests
             var corrupt = await ImportAsync(importer, cli, root, corruptPath);
             Require(corrupt.ExitCode != 0 && File.ReadAllText(corruptPath) == "{", "Import must fail without replacing corrupt metadata.");
 
-            Console.WriteLine("PASS: importer 0/1/many entries, Unicode stdin, duplicate preservation, corruption and concurrent CLI processes");
+            var first = Directory.CreateDirectory(Path.Combine(root, "A", "web"));
+            var second = Directory.CreateDirectory(Path.Combine(root, "B", "WEB"));
+            var marker = Guid.NewGuid().ToString("N");
+            File.WriteAllText(Path.Combine(first.FullName, ".env"), $"UNIQUE={marker}\nSHARED={marker}-a\n");
+            var otherPath = Path.Combine(second.FullName, ".env");
+            File.WriteAllText(otherPath, $"shared={marker}-b\n");
+            var beforeConflict = File.ReadAllBytes(vaultPath);
+            var conflict = await ImportAsync(importer, cli, root, vaultPath);
+            Require(conflict.ExitCode != 0 && conflict.Output.Contains("Import conflict", StringComparison.Ordinal),
+                "Case-insensitive collisions between projects must fail before registration.");
+            Require(!conflict.Output.Contains(marker, StringComparison.Ordinal), "Conflict output included a value.");
+            Require(File.ReadAllBytes(vaultPath).SequenceEqual(beforeConflict), "A conflict caused a partial import.");
+
+            File.WriteAllText(otherPath, "shared=placeholder\n");
+            var valid = await ImportAsync(importer, cli, root, vaultPath);
+            Require(valid.ExitCode == 0 && (await metadata.LoadAsync()).Count == 11,
+                "A skipped placeholder must not conflict with a valid entry.");
+
+            Console.WriteLine("PASS: importer 0/1/many entries, Unicode stdin, read-only duplicates, collisions, corruption and concurrent CLI processes");
         }
         catch (Exception exception)
         {

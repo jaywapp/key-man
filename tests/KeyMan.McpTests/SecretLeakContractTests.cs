@@ -327,7 +327,7 @@ internal static class SecretLeakContractTests
         async Task<CliResult> RunAsync(string? stdin, params string[] arguments)
         {
             var result = await RunCliAsync(cli, vaultPath, stdin, arguments);
-            transcript.AppendLine($"> keyman {string.Join(' ', arguments)} (exit {result.ExitCode}){Environment.NewLine}{result.Output}");
+            transcript.AppendLine(result.Output);
             return result;
         }
 
@@ -343,6 +343,24 @@ internal static class SecretLeakContractTests
             Check(failures, commands.SetEquals(CliCommandAccessModel.Keys),
                 "CLI command set changed (" + string.Join(", ", commands.Order()) + "). Classify the new command in CliCommandAccessModel.");
 
+            // Keep caller-supplied arguments out of the captured process output.
+            var inline = await RunAsync(null, "register", "Inline fixture", canary, "--service", "Test");
+            Check(failures, inline.ExitCode == 0, "CLI inline registration failed.");
+            var inlineGet = await RunCliAsync(cli, vaultPath, null, "get", "Inline fixture", "--service", "Test");
+            Check(failures, inlineGet.ExitCode == 0 && inlineGet.StandardOutput == canary, "CLI inline registration did not round trip.");
+            AssertNoLeak(failures, "CLI inline get stderr", inlineGet.StandardError, canary);
+            AssertNoLeak(failures, "CLI inline metadata", await File.ReadAllTextAsync(vaultPath), canary);
+            await RunAsync(null, "remove", "Inline fixture", "--yes");
+
+            foreach (var misplaced in new[] { canary, "--" + canary })
+            {
+                var rejected = await RunAsync(null, "register", "Invalid fixture", "--service", "Test", misplaced);
+                Check(failures, rejected.ExitCode == 2 && rejected.StandardError.Length > 0,
+                    "Misplaced inline input must produce a usage error.");
+                AssertNoLeak(failures, "CLI misplaced inline input", rejected.Output, canary);
+            }
+            Check(failures, (await metadata.LoadAsync()).Count == 0, "Invalid registration changed the vault.");
+
             var register = await RunAsync(canary, "register", "Cli leak", "--stdin", "--service", "LeakService", "--environment", "Test", "--notes", "non-secret note");
             Check(failures, register.ExitCode == 0, "CLI register did not succeed.");
             await RunAsync(null, "list");
@@ -355,7 +373,10 @@ internal static class SecretLeakContractTests
             await RunAsync(canary + new string('x', 1300), "register", "Cli oversize", "--stdin");
             await RunAsync(null, "get", "No such entry");
             await RunAsync(null, "remove", "No such entry", "--yes");
-            await RunAsync(null, "frobnicate");
+            var badCommand = await RunAsync(null, canary);
+            Check(failures, badCommand.ExitCode == 2 && badCommand.StandardError.Length > 0,
+                "An unknown command must produce a usage error.");
+            AssertNoLeak(failures, "CLI unknown command", badCommand.Output, canary.ToLowerInvariant());
             await RunAsync(canary, "register", "Cli ambiguous", "--stdin", "--service", "A");
             await RunAsync(canary, "register", "Cli ambiguous", "--stdin", "--service", "B");
             await RunAsync(null, "remove", "Cli ambiguous", "--yes");

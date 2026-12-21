@@ -9,7 +9,7 @@ public sealed record NewCredential(CredentialEntry Entry, string Secret);
 public interface IDialogService
 {
     NewCredential? ShowAddCredential();
-    bool ConfirmDelete(string name);
+    bool ConfirmDelete(CredentialEntry entry);
     void ShowError(string message, Exception exception);
 }
 
@@ -29,10 +29,12 @@ public sealed class WpfDialogService(Window owner) : IDialogService
             : null;
     }
 
-    public bool ConfirmDelete(string name)
+    public bool ConfirmDelete(CredentialEntry entry)
     {
-        return MessageBox.Show(owner, $"'{name}'을(를) 영구 삭제할까요?", "키 삭제",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        var service = string.IsNullOrWhiteSpace(entry.Service) ? "(미지정)" : entry.Service;
+        var message = $"'{entry.Name}'을(를) 영구 삭제할까요?\n\n서비스: {service}\n환경: {entry.Environment}";
+        return MessageBox.Show(owner, message, "키 삭제", MessageBoxButton.YesNo,
+            MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
     public void ShowError(string message, Exception exception)
