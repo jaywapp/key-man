@@ -16,3 +16,4 @@
 
 - CLI 출력에 대한 소스 검사와 독립 검토를 마쳤다. 로컬 환경에 Windows와 .NET SDK가 없어 실제 실행은 PR의 Windows CI에서 확인한다.
 - 변경 파일의 공백 및 패치 적용 검사를 수행했다. CI 실행 기록과 최종 통과 여부는 해당 PR의 Verify Windows 검사에서 확인한다.
+- [첫 Windows 실행](https://github.com/jaywapp/key-man/actions/runs/50922398138)에서 새 회귀 검사의 바이트 비교가 CS4007로 컴파일되지 않았다. 파일 읽기를 완료한 뒤 비교하도록 분리하고 재검증한다.

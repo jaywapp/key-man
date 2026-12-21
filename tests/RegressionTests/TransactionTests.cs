@@ -50,7 +50,8 @@ internal static class TransactionTests
         try
         {
             await firstClient.MutateIfChangedAsync(_ => false);
-            Check.That(originalBytes.SequenceEqual(await File.ReadAllBytesAsync(path)), "Skipped update preserves a read-only vault");
+            var bytesAfterSkip = await File.ReadAllBytesAsync(path);
+            Check.That(originalBytes.SequenceEqual(bytesAfterSkip), "Skipped update preserves a read-only vault");
         }
         finally
         {
