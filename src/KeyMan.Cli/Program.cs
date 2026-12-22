@@ -52,7 +52,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
             "list" => List(commandArgs),
             "remove" or "delete" => Remove(commandArgs),
             "help" => ShowHelp(),
-            _ => UnknownCommand(command)
+            _ => Fail("Unknown command. Run keyman --help.", UsageError)
         };
     }
 
@@ -120,7 +120,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
         }
 
         var outcome = "Registered";
-        metadataStore.MutateAsync(transaction =>
+        metadataStore.MutateIfChangedAsync(transaction =>
         {
             var existing = transaction.Entries.SingleOrDefault(entry =>
                 entry.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase) &&
@@ -131,7 +131,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
                 if (options.ContainsKey("skip-existing"))
                 {
                     outcome = "Skipped existing";
-                    return;
+                    return false;
                 }
 
                 if (!options.ContainsKey("force"))
@@ -145,7 +145,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
                 existing.Notes = notes;
                 existing.ExpiresOn = expiresOn;
                 outcome = "Updated";
-                return;
+                return true;
             }
 
             var entry = new CredentialEntry
@@ -161,6 +161,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
             transaction.OnRollback(() => credentialStore.Delete(entry.Id));
             credentialStore.Save(entry.Id, secret);
             transaction.Entries.Add(entry);
+            return true;
         }).GetAwaiter().GetResult();
 
         Console.WriteLine($"{outcome}: {name} [{service}/{environment}]");
@@ -169,26 +170,26 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
 
     private int Get(string[] args)
     {
-        var result = ResolveEntry(args, "get");
+        var result = ResolveEntry(args, "get", out var secret);
         if (result.ExitCode != 0)
         {
             return result.ExitCode;
         }
 
-        Console.Out.Write(credentialStore.Read(result.Entry!.Id));
+        Console.Out.Write(secret!);
         return 0;
     }
 
     private int Copy(string[] args)
     {
-        var result = ResolveEntry(args, "copy");
+        var result = ResolveEntry(args, "copy", out var secret);
         if (result.ExitCode != 0)
         {
             return result.ExitCode;
         }
 
-        Clipboard.SetText(credentialStore.Read(result.Entry!.Id));
-        Console.WriteLine($"Copied: {result.Entry.Name}");
+        Clipboard.SetText(secret!);
+        Console.WriteLine($"Copied: {result.Entry!.Name}");
         return 0;
     }
 
@@ -231,7 +232,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
 
     private int Remove(string[] args)
     {
-        var result = ResolveEntry(args, "remove", "yes");
+        var result = ResolveEntry(args, "remove", out _, "yes");
         if (result.ExitCode != 0)
         {
             return result.ExitCode;
@@ -239,7 +240,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
 
         if (!result.Options.ContainsKey("yes"))
         {
-            Console.Error.Write($"Remove '{result.Entry!.Name}'? [y/N] ");
+            Console.Error.Write($"Remove '{result.Entry!.Name}' [{result.Entry.Service}/{result.Entry.Environment}]? [y/N] ");
             var answer = Console.ReadLine();
             if (!string.Equals(answer, "y", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(answer, "yes", StringComparison.OrdinalIgnoreCase))
@@ -275,8 +276,9 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
         return 0;
     }
 
-    private ResolveResult ResolveEntry(string[] args, string command, params string[] additionalFlags)
+    private ResolveResult ResolveEntry(string[] args, string command, out string? secret, params string[] additionalFlags)
     {
+        secret = null;
         if (args.Length == 0 || IsHelp(args[0]))
         {
             Console.Error.WriteLine($"Usage: keyman {command} <name> [--service <service>] [--environment <environment>]");
@@ -295,13 +297,21 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
         }
 
         var name = args[0];
-        var matches = metadataStore.LoadAsync().GetAwaiter().GetResult()
-            .Where(entry => entry.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase))
-            .Where(entry => !options.TryGetValue("service", out var service) ||
-                entry.Service.Equals(service, StringComparison.CurrentCultureIgnoreCase))
-            .Where(entry => !options.TryGetValue("environment", out var environment) ||
-                entry.Environment.Equals(environment, StringComparison.CurrentCultureIgnoreCase))
-            .ToList();
+        var (matches, value) = metadataStore.ReadAsync(entries =>
+        {
+            var candidates = entries
+                .Where(entry => entry.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase))
+                .Where(entry => !options.TryGetValue("service", out var service) ||
+                    entry.Service.Equals(service, StringComparison.CurrentCultureIgnoreCase))
+                .Where(entry => !options.TryGetValue("environment", out var environment) ||
+                    entry.Environment.Equals(environment, StringComparison.CurrentCultureIgnoreCase))
+                .ToList();
+            var token = candidates.Count == 1 && (command is "get" or "copy")
+                ? credentialStore.Read(candidates[0].Id)
+                : null;
+            return (candidates, token);
+        }).GetAwaiter().GetResult();
+        secret = value;
 
         if (matches.Count == 0)
         {
@@ -373,7 +383,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
             var argument = args[index];
             if (!argument.StartsWith("--", StringComparison.Ordinal))
             {
-                error = $"Unexpected argument: {argument}";
+                error = $"Unexpected argument at position {index + 1}.";
                 return false;
             }
 
@@ -386,7 +396,7 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
 
             if (!valuedOptions.Contains(optionName))
             {
-                error = $"Unknown option: {argument}";
+                error = $"Unknown option at position {index + 1}.";
                 return false;
             }
 
@@ -409,8 +419,6 @@ internal sealed class CliApplication(MetadataStore metadataStore, WindowsCredent
         Console.Error.WriteLine($"keyman: {message}");
         return exitCode;
     }
-
-    private static int UnknownCommand(string command) => Fail($"Unknown command: {command}", UsageError);
 
     private static int ShowHelp()
     {

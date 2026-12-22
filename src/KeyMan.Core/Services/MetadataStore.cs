@@ -23,22 +23,48 @@ public sealed class MetadataStore
         }
     }
 
-    public async Task<IReadOnlyList<CredentialEntry>> LoadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<CredentialEntry>> LoadAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(entries => entries, cancellationToken);
+
+    // Keep selection and the synchronous credential read under the same lock as writes.
+    // Return the result before invoking UI, clipboard or console operations.
+    public async Task<T> ReadAsync<T>(
+        Func<IReadOnlyList<CredentialEntry>, T> read, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(read);
         await using var fileLock = await AcquireLockAsync(cancellationToken);
-        return await LoadCoreAsync(cancellationToken);
+        return read(await LoadCoreAsync(cancellationToken));
     }
 
-    public async Task<IReadOnlyList<CredentialEntry>> MutateAsync(
+    public Task<IReadOnlyList<CredentialEntry>> MutateAsync(
         Action<MetadataTransaction> mutation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(mutation);
+        return MutateIfChangedAsync(transaction =>
+        {
+            mutation(transaction);
+            return true;
+        }, cancellationToken);
+    }
+
+    // Return false only for a no-op, before changing metadata or credentials.
+    public async Task<IReadOnlyList<CredentialEntry>> MutateIfChangedAsync(
+        Func<MetadataTransaction, bool> mutation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(mutation);
         await using var fileLock = await AcquireLockAsync(cancellationToken);
         var transaction = new MetadataTransaction(await LoadCoreAsync(cancellationToken));
         try
         {
-            mutation(transaction);
-            await SaveCoreAsync(transaction.Entries, cancellationToken);
+            if (mutation(transaction))
+            {
+                await SaveCoreAsync(transaction.Entries, cancellationToken);
+            }
+            else if (transaction.HasRollbackActions)
+            {
+                throw new InvalidOperationException("Cannot skip a transaction with pending credential changes.");
+            }
+
             return transaction.Entries.ToList();
         }
         catch (Exception failure)
@@ -141,6 +167,8 @@ public sealed class MetadataTransaction
         ArgumentNullException.ThrowIfNull(rollback);
         _rollbackActions.Push(rollback);
     }
+
+    internal bool HasRollbackActions => _rollbackActions.Count != 0;
 
     internal List<Exception> Rollback()
     {

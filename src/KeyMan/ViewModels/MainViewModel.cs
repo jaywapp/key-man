@@ -9,6 +9,7 @@ namespace KeyMan.ViewModels;
 
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
+    private const string CopiedStatus = "클립보드에 복사됨 · 30초 후 자동 삭제";
     private readonly MetadataStore _metadataStore;
     private readonly WindowsCredentialStore _credentialStore;
     private readonly IDialogService _dialogService;
@@ -18,6 +19,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private CredentialEntry? _selectedEntry;
     private bool _isEmpty = true;
     private bool _isLoaded;
+    private bool _disposed;
+    private Task<bool>? _pendingCleanup;
 
     public MainViewModel(
         MetadataStore metadataStore,
@@ -34,7 +37,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         InitializeCommand = new AsyncRelayCommand(InitializeAsync);
         AddCommand = new AsyncRelayCommand(AddAsync, () => _isLoaded);
-        CopyCommand = new AsyncRelayCommand(CopyAsync, () => SelectedEntry is not null);
+        CopyCommand = new AsyncRelayCommand(CopyAsync, () => !_disposed && SelectedEntry is not null);
         DeleteCommand = new AsyncRelayCommand(DeleteAsync, () => _isLoaded && SelectedEntry is not null);
     }
 
@@ -83,7 +86,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _isEmpty, value);
     }
 
-    public void Dispose() => _clipboardService.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _pendingCleanup = null;
+        _clipboardService.Dispose();
+    }
 
     private async Task InitializeAsync()
     {
@@ -141,33 +149,59 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task CopyAsync()
     {
-        if (SelectedEntry is null)
-        {
-            return;
-        }
+        if (SelectedEntry is not { } selected) return;
 
         try
         {
-            var secret = _credentialStore.Read(SelectedEntry.Id);
-            StatusText = "클립보드에 복사됨 · 30초 후 자동 삭제";
-            var cleared = await _clipboardService.CopyWithAutoClearAsync(secret, TimeSpan.FromSeconds(30));
+            var secret = await _metadataStore.ReadAsync(entries =>
+            {
+                var entry = entries.SingleOrDefault(item => item.Id == selected.Id)
+                    ?? throw new InvalidOperationException("다른 작업에서 이미 삭제한 항목입니다. 앱을 다시 열어 목록을 갱신하세요.");
+                return _credentialStore.Read(entry.Id);
+            });
+            if (_disposed) return;
+
+            // The clipboard write is synchronous. Only the cleanup timer remains pending.
+            var cleanup = _clipboardService.CopyWithAutoClearAsync(secret, TimeSpan.FromSeconds(30));
+            _pendingCleanup = cleanup;
+            StatusText = CopiedStatus;
+            _ = ObserveCleanupAsync(cleanup);
+        }
+        catch (Exception exception)
+        {
+            if (!_disposed) ReportError("키를 복사하지 못했습니다.", exception);
+        }
+    }
+
+    private async Task ObserveCleanupAsync(Task<bool> cleanup)
+    {
+        try
+        {
+            var cleared = await cleanup;
+            if (_pendingCleanup != cleanup || StatusText != CopiedStatus) return;
             StatusText = cleared
                 ? "클립보드에서 민감값을 삭제했습니다."
                 : "클립보드 내용이 바뀌어 그대로 유지했습니다.";
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cleanup.IsCanceled)
         {
+            // A new copy or a closed window cancels the previous timer.
         }
         catch (Exception exception)
         {
-            ReportError("키를 복사하지 못했습니다.", exception);
+            if (_pendingCleanup == cleanup)
+                ReportError("클립보드를 정리하지 못했습니다. 복사한 값을 직접 지워 주세요.", exception);
+        }
+        finally
+        {
+            if (_pendingCleanup == cleanup) _pendingCleanup = null;
         }
     }
 
     private async Task DeleteAsync()
     {
         var entry = SelectedEntry;
-        if (!_isLoaded || entry is null || !_dialogService.ConfirmDelete(entry.Name))
+        if (!_isLoaded || entry is null || !_dialogService.ConfirmDelete(entry))
         {
             return;
         }

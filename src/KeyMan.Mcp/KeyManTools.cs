@@ -31,11 +31,15 @@ public sealed class KeyManTools(
     [Description("Copies a credential to the local Windows clipboard without returning its secret value to the model.")]
     public async Task<OperationResult> CopyAsync(
         [Description("Credential name.")] string name,
-        [Description("Optional service used to disambiguate matching names.")] string? service = null,
+        [Description("Omit to match any service. An empty string selects legacy entries with no service.")] string? service = null,
         [Description("Optional environment used to disambiguate matching names.")] string? environment = null)
     {
-        var entry = await ResolveAsync(name, service, environment);
-        clipboard.WriteText(credentialStore.Read(entry.Id));
+        var (entry, value) = await metadataStore.ReadAsync(entries =>
+        {
+            var selected = Resolve(entries, name, service, environment);
+            return (selected, credentialStore.Read(selected.Id));
+        });
+        clipboard.WriteText(value);
         return Success($"Copied '{entry.Name}' to the local clipboard.", entry);
     }
 
@@ -75,7 +79,7 @@ public sealed class KeyManTools(
     [Description("Permanently removes a KeyMan credential and its local metadata.")]
     public async Task<OperationResult> RemoveAsync(
         [Description("Credential name.")] string name,
-        [Description("Optional service used to disambiguate matching names.")] string? service = null,
+        [Description("Omit to match any service. An empty string selects legacy entries with no service.")] string? service = null,
         [Description("Optional environment used to disambiguate matching names.")] string? environment = null)
     {
         CredentialEntry? removed = null;
@@ -176,15 +180,12 @@ public sealed class KeyManTools(
         return Success($"{(updated ? "Updated" : "Registered")} '{registered!.Name}'.", registered);
     }
 
-    private async Task<CredentialEntry> ResolveAsync(string name, string? service, string? environment) =>
-        Resolve(await metadataStore.LoadAsync(), name, service, environment);
-
     private static CredentialEntry Resolve(IEnumerable<CredentialEntry> entries, string name, string? service, string? environment)
     {
         name = RequireText(name, nameof(name));
         var matches = entries
             .Where(entry => entry.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase))
-            .Where(entry => string.IsNullOrWhiteSpace(service) || entry.Service.Equals(service, StringComparison.CurrentCultureIgnoreCase))
+            .Where(entry => service is null || entry.Service.Equals(service, StringComparison.CurrentCultureIgnoreCase))
             .Where(entry => string.IsNullOrWhiteSpace(environment) || entry.Environment.Equals(environment, StringComparison.CurrentCultureIgnoreCase))
             .ToList();
 

@@ -5,8 +5,9 @@ namespace KeyMan.ViewModels;
 
 public sealed class AddCredentialViewModel : ObservableObject
 {
+    private const string DefaultService = "General";
     private string _name = string.Empty;
-    private string _service = string.Empty;
+    private string _service = DefaultService;
     private string _environment = "Development";
     private string _secret = string.Empty;
     private DateTime? _expirationDate;
@@ -69,7 +70,7 @@ public sealed class AddCredentialViewModel : ObservableObject
     {
         Id = Guid.NewGuid(),
         Name = Name.Trim(),
-        Service = Service.Trim(),
+        Service = string.IsNullOrWhiteSpace(Service) ? DefaultService : Service.Trim(),
         Environment = Environment.Trim(),
         Notes = Notes.Trim(),
         ExpiresOn = ExpirationDate is { } expiration ? DateOnly.FromDateTime(expiration) : null,
